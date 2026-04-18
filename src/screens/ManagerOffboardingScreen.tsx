@@ -11,11 +11,14 @@ import {
   Modal,
   Alert,
 } from "react-native";
-import { useNavigation, useRoute } from "@react-navigation/native";
+import { useNavigation, useRoute, useFocusEffect } from "@react-navigation/native";
 import { Ionicons, Feather } from "@expo/vector-icons";
+import * as DocumentPicker from "expo-document-picker";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Sidebar } from "../components/Sidebar";
 import { MobileRoleMenu } from "../components/MobileRoleMenu";
 import { GradientHero } from "../components/GradientHero";
+import { OFFBOARDING_NOTIFICATIONS_KEY } from "../constants/storage";
 
 type OffboardingType = "Termination" | "End of Contract";
 type ReasonType =
@@ -38,6 +41,7 @@ interface OffboardingNotification {
   lastWorkingDay: string;
   reason: string;
   initiatedBy: string;
+  evidence?: { name: string; uri: string } | null;
 }
 
 const CHECKLIST_ITEMS = [
@@ -66,6 +70,7 @@ export function ManagerOffboardingScreen() {
 
   // Modal & Form states
   const [isInitModalVisible, setIsInitModalVisible] = useState(false);
+  const [submissionMode, setSubmissionMode] = useState<"manual" | "upload">("manual");
   const [offboardingType, setOffboardingType] = useState<OffboardingType>("Termination");
   const [employeeName, setEmployeeName] = useState("");
   const [department, setDepartment] = useState("");
@@ -73,6 +78,7 @@ export function ManagerOffboardingScreen() {
   const [termDetails, setTermDetails] = useState("");
   const [lastWorkingDay, setLastWorkingDay] = useState("");
   const [reason, setReason] = useState<ReasonType>("");
+  const [evidenceFile, setEvidenceFile] = useState<{ name: string; uri: string } | null>(null);
 
   // Dropdown states
   const [showTypeDropdown, setShowTypeDropdown] = useState(false);
@@ -83,6 +89,24 @@ export function ManagerOffboardingScreen() {
   const [viewDate, setViewDate] = useState(new Date());
 
   const selectedNotification = notifications.find(n => n.id === selectedId);
+
+  // Load notifications from storage
+  const loadNotifications = React.useCallback(async () => {
+    try {
+      const stored = await AsyncStorage.getItem(OFFBOARDING_NOTIFICATIONS_KEY);
+      if (stored) {
+        setNotifications(JSON.parse(stored));
+      }
+    } catch (e) {
+      console.error("Failed to load notifications", e);
+    }
+  }, []);
+
+  useFocusEffect(
+    React.useCallback(() => {
+      loadNotifications();
+    }, [loadNotifications])
+  );
 
   // Calendar Logic
   const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -140,10 +164,11 @@ export function ManagerOffboardingScreen() {
     setLastWorkingDay("");
     setReason("");
     setOffboardingType("Termination");
+    setEvidenceFile(null);
     setIsInitModalVisible(false);
   };
 
-  const handleInitiate = () => {
+  const handleInitiate = async () => {
     if (!employeeName || !department || !reason) {
       Alert.alert("Missing Fields", "Please fill in all required fields.");
       return;
@@ -161,29 +186,57 @@ export function ManagerOffboardingScreen() {
       lastWorkingDay: lastWorkingDay,
       reason: reason,
       initiatedBy: "Manager",
+      evidence: evidenceFile,
     };
 
-    setNotifications([newNotification, ...notifications]);
-    Alert.alert("Success", `Offboarding initiated for ${employeeName}.`);
-    resetForm();
+    try {
+      const updated = [newNotification, ...notifications];
+      setNotifications(updated);
+      await AsyncStorage.setItem(OFFBOARDING_NOTIFICATIONS_KEY, JSON.stringify(updated));
+      Alert.alert("Success", `Offboarding initiated for ${employeeName}.`);
+      resetForm();
+    } catch (e) {
+      Alert.alert("Error", "Failed to save offboarding. Please try again.");
+    }
   };
 
-  const handleAcknowledge = () => {
+  const handleAcknowledge = async () => {
     if (!selectedId) return;
-    setNotifications(notifications.map(n => 
-      n.id === selectedId ? { ...n, status: "HR Processing" } : n
-    ));
-    Alert.alert("Sent to HR", "Offboarding has been acknowledged and sent to HR for processing.");
-    setSelectedId(null);
+    try {
+      const updated = notifications.map(n =>
+        n.id === selectedId ? { ...n, status: "HR Processing" } : n
+      );
+      setNotifications(updated);
+      await AsyncStorage.setItem(OFFBOARDING_NOTIFICATIONS_KEY, JSON.stringify(updated));
+      Alert.alert("Sent to HR", "Offboarding has been acknowledged and sent to HR for processing.");
+      setSelectedId(null);
+    } catch (e) {
+      Alert.alert("Error", "Failed to update record.");
+    }
   };
 
-  const isFormComplete = 
-    employeeName.trim() !== "" && 
-    department.trim() !== "" && 
-    position.trim() !== "" && 
-    termDetails.trim() !== "" && 
-    lastWorkingDay.trim() !== "" && 
-    reason !== "";
+  const isFormComplete =
+    employeeName.trim() !== "" &&
+    department.trim() !== "" &&
+    position.trim() !== "" &&
+    lastWorkingDay.trim() !== "" &&
+    reason !== "" &&
+    (submissionMode === "manual" ? termDetails.trim() !== "" : evidenceFile !== null);
+
+  const handlePickEvidence = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["application/pdf", "image/*", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+      });
+      if (!result.canceled) {
+        setEvidenceFile({ name: result.assets[0].name, uri: result.assets[0].uri });
+      }
+    } catch (err) {
+      Alert.alert("Error", "Failed to pick document");
+    }
+  };
+
+  const handleRemoveEvidence = () => setEvidenceFile(null);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -229,7 +282,7 @@ export function ManagerOffboardingScreen() {
                 onPress={() => setIsInitModalVisible(true)}
               >
                 <Ionicons name="add-circle-outline" size={20} color="#FFFFFF" />
-                <Text style={styles.initiateBtnText}>Initiate Offboarding</Text>
+                <Text style={styles.initiateBtnText}> Initiate Offboarding</Text>
               </Pressable>
             </View>
 
@@ -238,8 +291,8 @@ export function ManagerOffboardingScreen() {
               <View style={[styles.card, styles.notificationsCard]}>
                 <Text style={styles.cardTitle}>Offboarding Notifications</Text>
                 {notifications.map((item) => (
-                  <Pressable 
-                    key={item.id} 
+                  <Pressable
+                    key={item.id}
                     style={[styles.notificationRow, selectedId === item.id && styles.notificationRowActive]}
                     onPress={() => setSelectedId(selectedId === item.id ? null : item.id)}
                   >
@@ -251,15 +304,17 @@ export function ManagerOffboardingScreen() {
                     <View style={styles.notificationMain}>
                       <Text style={styles.notificationName}>{item.name}</Text>
                       <Text style={styles.notificationSub}>
-                        {item.department} • Submitted {item.date}
+                        {item.department} • {item.status === "Review Required" ? "Submitted" : item.status}
                       </Text>
                     </View>
-                    <View style={styles.badgeRow}>
-                      <View style={styles.typeBadge}>
-                        <Text style={styles.typeBadgeText}>{item.type}</Text>
+                    <View style={styles.badgeCol}>
+                      <View style={styles.typeBadgePill}>
+                        <Text style={styles.typeBadgeTextPill}>{item.type}</Text>
                       </View>
-                      <View style={[styles.statusBadge, item.status !== "Review Required" && styles.statusBadgeProcessing]}>
-                        <Text style={[styles.statusBadgeText, item.status !== "Review Required" && styles.statusBadgeTextProcessing]}>{item.status}</Text>
+                      <View style={[styles.statusBadgePill, item.status !== "Review Required" && styles.statusBadgeActivePill]}>
+                        <Text style={[styles.statusBadgeTextPill, item.status !== "Review Required" && styles.statusBadgeTextActivePill]}>
+                          {item.status === "Review Required" ? "Pending" : "Acknowledged"}
+                        </Text>
                       </View>
                     </View>
                   </Pressable>
@@ -326,6 +381,18 @@ export function ManagerOffboardingScreen() {
                     </View>
                   </View>
 
+                  {selectedNotification.evidence && (
+                    <View style={[styles.reviewItem, { marginTop: 10 }]}>
+                      <Text style={styles.reviewLabel}>Termination Evidence</Text>
+                      <View style={styles.evidenceAttachedRow}>
+                        <Ionicons name="document-attach-outline" size={18} color="#2563EB" />
+                        <Text style={styles.evidenceAttachedText} numberOfLines={1}>
+                          {selectedNotification.evidence.name}
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+
                   <Pressable style={styles.acknowledgeBtn} onPress={handleAcknowledge}>
                     <Ionicons name="checkmark-circle-outline" size={20} color="#FFFFFF" />
                     <Text style={styles.acknowledgeBtnText}>Acknowledge & Send to HR</Text>
@@ -355,7 +422,7 @@ export function ManagerOffboardingScreen() {
             {/* Knowledge Transfer Card */}
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Knowledge Transfer Sign-Off</Text>
-              
+
               <View style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>Transfer Notes</Text>
                 <TextInput
@@ -387,10 +454,10 @@ export function ManagerOffboardingScreen() {
       >
         <SafeAreaView style={styles.modalSafeArea}>
           <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Initiate Offboarding</Text>
+            <View style={{ flex: 1 }} />
             <Pressable style={styles.cancelBtn} onPress={resetForm}>
               <View style={styles.cancelBtnContent}>
-                <Ionicons name="close" size={18} color="#FFFFFF" />
+                <Ionicons name="add" size={18} color="#FFFFFF" style={{ transform: [{ rotate: "45deg" }] }} />
                 <Text style={styles.cancelBtnText}>Cancel</Text>
               </View>
             </Pressable>
@@ -403,11 +470,11 @@ export function ManagerOffboardingScreen() {
           >
             <View style={styles.formSection}>
               <View style={styles.sectionHeader}>
-                <Ionicons name="person-remove-outline" size={18} color="#B91C1C" />
+                <Ionicons name="person-remove-outline" size={20} color="#B91C1C" />
                 <Text style={styles.sectionHeaderText}>Initiate Offboarding for Team Member</Text>
               </View>
 
-              {/* Offboarding Type Dropdown */}
+              {/* Offboarding Type */}
               <View style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>Offboarding Type</Text>
                 <Pressable
@@ -435,29 +502,29 @@ export function ManagerOffboardingScreen() {
                 )}
               </View>
 
-              {/* Name & Department (Stacked for Mobile) */}
+              {/* Employee Information */}
               <View style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>Employee Name</Text>
                 <TextInput
                   style={styles.formInput}
-                  placeholder="John Doe"
+                  placeholder="Employee Name"
                   placeholderTextColor="#94A3B8"
                   value={employeeName}
                   onChangeText={setEmployeeName}
                 />
               </View>
-
               <View style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>Department</Text>
                 <TextInput
                   style={styles.formInput}
-                  placeholder="Engineering"
+                  placeholder="Department"
                   placeholderTextColor="#94A3B8"
                   value={department}
                   onChangeText={setDepartment}
                 />
               </View>
 
+              {/* Position */}
               <View style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>Position</Text>
                 <TextInput
@@ -469,158 +536,189 @@ export function ManagerOffboardingScreen() {
                 />
               </View>
 
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Termination Details</Text>
-                <TextInput
-                  style={[styles.formInput, styles.textAreaSmall]}
-                  placeholder="Enter termination details and reason..."
-                  placeholderTextColor="#94A3B8"
-                  multiline
-                  numberOfLines={4}
-                  textAlignVertical="top"
-                  value={termDetails}
-                  onChangeText={setTermDetails}
-                />
+              {/* Manual/Upload Toggle */}
+              <View style={styles.toggleContainer}>
+                <Pressable
+                  style={[styles.tabButton, submissionMode === "manual" && styles.tabButtonActive]}
+                  onPress={() => setSubmissionMode("manual")}
+                >
+                  <Ionicons name="document-text-outline" size={18} color={submissionMode === "manual" ? "#FFFFFF" : "#64748B"} />
+                  <Text style={[styles.tabText, submissionMode === "manual" && styles.tabTextActive]}>Type Manually</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.tabButton, submissionMode === "upload" && styles.tabButtonActive]}
+                  onPress={() => setSubmissionMode("upload")}
+                >
+                  <Ionicons name="cloud-upload-outline" size={18} color={submissionMode === "upload" ? "#FFFFFF" : "#64748B"} />
+                  <Text style={[styles.tabText, submissionMode === "upload" && styles.tabTextActive]}>Upload File</Text>
+                </Pressable>
               </View>
 
-              {/* Last Working Day & Reason */}
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Last Working Day</Text>
-                <View style={styles.dateInputWrap}>
+              {submissionMode === "manual" ? (
+                <View style={styles.inputGroup}>
+                  <Text style={styles.inputLabel}>Termination Details</Text>
                   <TextInput
-                    style={styles.formInput}
-                    placeholder="mm/dd/yyyy"
+                    style={[styles.formInput, styles.textAreaFull]}
+                    placeholder="Enter termination details and reason..."
                     placeholderTextColor="#94A3B8"
-                    value={lastWorkingDay}
-                    editable={false}
+                    multiline
+                    numberOfLines={4}
+                    textAlignVertical="top"
+                    value={termDetails}
+                    onChangeText={setTermDetails}
                   />
-                  <Pressable 
-                    style={styles.dateIconPressable} 
-                    onPress={() => {
-                      setViewDate(new Date());
-                      setIsDatePickerVisible(true);
-                    }}
-                  >
-                    <Ionicons name="calendar-outline" size={18} color="#64748B" />
+                </View>
+              ) : (
+                <View style={styles.inputGroup}>
+                  <Text style={styles.inputLabel}>Upload Document</Text>
+                  <Pressable style={styles.dropzone} onPress={handlePickEvidence}>
+                    <Ionicons name="cloud-upload-outline" size={24} color="#64748B" />
+                    <Text style={styles.dropzoneText}>
+                      {evidenceFile ? evidenceFile.name : "Click to upload or drag and drop"}
+                    </Text>
                   </Pressable>
+                  <Text style={styles.supportedFormats}>Supported formats: PDF, DOC, DOCX (Max 10MB)</Text>
+                </View>
+              )}
+
+              {/* Last Working Day & Reason Row */}
+              <View style={[styles.formRow, { zIndex: 10, marginBottom: showReasonDropdown ? 200 : 0 }]}>
+                <View style={[styles.inputGroup, { flex: 1, zIndex: 1 }]}>
+                  <Text style={styles.inputLabel}>Last Working Day</Text>
+                  <View style={styles.dateInputWrap}>
+                    <TextInput
+                      style={styles.formInput}
+                      placeholder="mm/dd/yyyy"
+                      placeholderTextColor="#94A3B8"
+                      value={lastWorkingDay}
+                      editable={false}
+                    />
+                    <Pressable
+                      style={styles.dateIconPressable}
+                      onPress={() => setIsDatePickerVisible(true)}
+                    >
+                      <Ionicons name="calendar-outline" size={18} color="#64748B" />
+                    </Pressable>
+                  </View>
+                </View>
+                <View style={[styles.inputGroup, { flex: 1, marginLeft: 10, zIndex: 20 }]}>
+                  <Text style={styles.inputLabel}>Reason</Text>
+                  <Pressable
+                    style={styles.dropdownTrigger}
+                    onPress={() => setShowReasonDropdown(!showReasonDropdown)}
+                  >
+                    <Text style={styles.dropdownValue}>{reason || "Select a reason"}</Text>
+                    <Ionicons name={showReasonDropdown ? "chevron-up" : "chevron-down"} size={18} color="#64748B" />
+                  </Pressable>
+                  {showReasonDropdown && (
+                    <View style={styles.dropdownMenuReason}>
+                      {(offboardingType === "End of Contract"
+                        ? ["Contract Expired", "Project Completed", "Fixed-Term End", "Other"]
+                        : offboardingType === "Termination" 
+                        ? ["Performance Issues", "Policy Violation", "Redundancy", "Restructuring", "Other"]
+                        : ["Resignation", "Other"]
+                      ).map((r) => (
+                        <Pressable
+                          key={r}
+                          style={[styles.dropdownItem, reason === r && styles.dropdownItemActive]}
+                          onPress={() => {
+                            setReason(r as ReasonType);
+                            setShowReasonDropdown(false);
+                          }}
+                        >
+                          <Text style={[styles.dropdownItemText, reason === r && styles.dropdownItemTextActive]}>{r}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  )}
                 </View>
               </View>
 
-              {/* Custom Date Picker Modal */}
-              <Modal
-                transparent
-                visible={isDatePickerVisible}
-                animationType="fade"
-                onRequestClose={() => setIsDatePickerVisible(false)}
-              >
-                <Pressable 
-                  style={styles.calendarOverlay} 
-                  onPress={() => setIsDatePickerVisible(false)}
-                >
-                  <View style={styles.calendarModal}>
-                    <View style={styles.calendarHeader}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                        <Text style={styles.calendarMonthText}>{months[viewDate.getMonth()]}</Text>
-                        <Text style={styles.calendarYearText}>{viewDate.getFullYear()}</Text>
-                        <Ionicons name="chevron-down" size={14} color="#0F172A" style={{ marginTop: 2 }} />
-                      </View>
-                      <View style={styles.calendarNav}>
-                        <Pressable onPress={() => skipMonth(-1)} style={styles.navBtn}>
-                          <Ionicons name="chevron-up" size={16} color="#64748B" />
-                        </Pressable>
-                        <Pressable onPress={() => skipMonth(1)} style={styles.navBtn}>
-                          <Ionicons name="chevron-down" size={16} color="#64748B" />
-                        </Pressable>
-                      </View>
-                    </View>
-
-                    <View style={styles.calendarWeekdays}>
-                      {daysOfWeek.map(d => (
-                        <Text key={d} style={styles.weekdayText}>{d}</Text>
-                      ))}
-                    </View>
-
-                    <View style={styles.calendarGrid}>
-                      {generateCalendarDays().map((item, idx) => {
-                        const active = isSelected(item.day, item.month, item.year);
-                        return (
-                          <Pressable
-                            key={idx}
-                            style={[
-                              styles.calendarDay,
-                              !item.current && styles.calendarDayInactive,
-                              active && styles.calendarDayActive
-                            ]}
-                            onPress={() => handleDateSelect(item.day, item.month, item.year)}
-                          >
-                            <Text style={[
-                              styles.calendarDayText,
-                              !item.current && styles.calendarDayTextInactive,
-                              active && styles.calendarDayTextActive
-                            ]}>
-                              {item.day}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-
-                    <View style={styles.calendarFooter}>
-                      <Pressable onPress={() => { setLastWorkingDay(""); setIsDatePickerVisible(false); }}>
-                        <Text style={styles.footerBtnText}>Clear</Text>
-                      </Pressable>
-                      <Pressable onPress={() => {
-                        const today = new Date();
-                        handleDateSelect(today.getDate(), today.getMonth(), today.getFullYear());
-                      }}>
-                        <Text style={styles.footerBtnText}>Today</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                </Pressable>
-              </Modal>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Reason</Text>
-                <Pressable
-                  style={styles.dropdownTrigger}
-                  onPress={() => setShowReasonDropdown(!showReasonDropdown)}
-                >
-                  <Text style={styles.dropdownValue}>{reason || "Select a reason"}</Text>
-                  <Ionicons name={showReasonDropdown ? "chevron-up" : "chevron-down"} size={18} color="#64748B" />
-                </Pressable>
-                {showReasonDropdown && (
-                  <View style={styles.dropdownMenu}>
-                    {[
-                      "Performance Issues",
-                      "Policy Violation",
-                      "Redundancy",
-                      "Restructuring",
-                      "Other",
-                    ].map((r) => (
-                      <Pressable
-                        key={r}
-                        style={[styles.dropdownItem, reason === r && styles.dropdownItemActive]}
-                        onPress={() => {
-                          setReason(r as ReasonType);
-                          setShowReasonDropdown(false);
-                        }}
-                      >
-                        <Text style={[styles.dropdownItemText, reason === r && styles.dropdownItemTextActive]}>{r}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                )}
-              </View>
-
-              <Pressable 
-                style={[styles.initiateActionBtn, isFormComplete && { backgroundColor: "#DC2626" }]} 
+              <Pressable
+                style={[styles.initiateBtn, !isFormComplete && styles.initiateBtnDisabled]}
                 onPress={handleInitiate}
+                disabled={!isFormComplete}
               >
-                <Ionicons name="person-remove-outline" size={20} color="#FFFFFF" />
-                <Text style={styles.initiateActionBtnText}>Initiate Termination</Text>
+                <Ionicons name="person-remove-outline" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
+                <Text style={styles.initiateBtnText}>Initiate Offboarding</Text>
               </Pressable>
             </View>
+
+            {/* Custom Date Picker Modal */}
+            <Modal
+              transparent
+              visible={isDatePickerVisible}
+              animationType="fade"
+              onRequestClose={() => setIsDatePickerVisible(false)}
+            >
+              <Pressable
+                style={styles.calendarOverlay}
+                onPress={() => setIsDatePickerVisible(false)}
+              >
+                <View style={styles.calendarModal}>
+                  <View style={styles.calendarHeader}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                      <Text style={styles.calendarMonthText}>{months[viewDate.getMonth()]}</Text>
+                      <Text style={styles.calendarYearText}>{viewDate.getFullYear()}</Text>
+                      <Ionicons name="chevron-down" size={14} color="#0F172A" style={{ marginTop: 2 }} />
+                    </View>
+                    <View style={styles.calendarNav}>
+                      <Pressable onPress={() => skipMonth(-1)} style={styles.navBtn}>
+                        <Ionicons name="chevron-up" size={16} color="#64748B" />
+                      </Pressable>
+                      <Pressable onPress={() => skipMonth(1)} style={styles.navBtn}>
+                        <Ionicons name="chevron-down" size={16} color="#64748B" />
+                      </Pressable>
+                    </View>
+                  </View>
+
+                  <View style={styles.calendarWeekdays}>
+                    {daysOfWeek.map(d => (
+                      <Text key={d} style={styles.weekdayText}>{d}</Text>
+                    ))}
+                  </View>
+
+                  <View style={styles.calendarGrid}>
+                    {generateCalendarDays().map((item, idx) => {
+                      const active = isSelected(item.day, item.month, item.year);
+                      return (
+                        <Pressable
+                          key={idx}
+                          style={[
+                            styles.calendarDay,
+                            !item.current && styles.calendarDayInactive,
+                            active && styles.calendarDayActive
+                          ]}
+                          onPress={() => handleDateSelect(item.day, item.month, item.year)}
+                        >
+                          <Text style={[
+                            styles.calendarDayText,
+                            !item.current && styles.calendarDayTextInactive,
+                            active && styles.calendarDayTextActive
+                          ]}>
+                            {item.day}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  <View style={styles.calendarFooter}>
+                    <Pressable onPress={() => { setLastWorkingDay(""); setIsDatePickerVisible(false); }}>
+                      <Text style={styles.footerBtnText}>Clear</Text>
+                    </Pressable>
+                    <Pressable onPress={() => {
+                      const today = new Date();
+                      handleDateSelect(today.getDate(), today.getMonth(), today.getFullYear());
+                    }}>
+                      <Text style={styles.footerBtnText}>Today</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              </Pressable>
+            </Modal>
+
+
           </ScrollView>
         </SafeAreaView>
       </Modal>
@@ -725,10 +823,9 @@ const styles = StyleSheet.create({
   notificationRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 14,
+    paddingVertical: 16,
     borderTopWidth: 1,
     borderTopColor: "#F1F5F9",
-    flexWrap: "wrap",
   },
   notificationRowActive: {
     backgroundColor: "#F8FAFC",
@@ -751,7 +848,7 @@ const styles = StyleSheet.create({
   },
   notificationMain: {
     flex: 1,
-    minWidth: 150,
+    marginRight: 8,
   },
   notificationName: {
     fontSize: 15,
@@ -766,10 +863,8 @@ const styles = StyleSheet.create({
   },
   badgeRow: {
     flexDirection: "row",
-    gap: 6,
-    marginTop: 8,
-    width: "100%",
-    paddingLeft: 52,
+    gap: 8,
+    marginTop: 6,
   },
   typeBadge: {
     backgroundColor: "#F1F5F9",
@@ -1184,5 +1279,201 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
     fontSize: 16,
     fontWeight: "800",
+  },
+  evidenceAttachedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    gap: 10,
+    marginTop: 4,
+  },
+  evidenceAttachedText: {
+    fontSize: 13,
+    color: "#0F172A",
+    fontWeight: "700",
+    flex: 1,
+  },
+  uploadBtn: {
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderColor: "#CBD5E1",
+    borderRadius: 12,
+    paddingVertical: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  uploadBtnText: {
+    fontSize: 13,
+    color: "#64748B",
+    fontWeight: "600",
+  },
+  attachmentContainer: {
+    backgroundColor: "#EFF6FF",
+    borderWidth: 1,
+    borderColor: "#BFDBFE",
+    borderRadius: 12,
+    padding: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  attachmentInfo: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    flex: 1,
+  },
+  attachmentFileName: {
+    fontSize: 13,
+    color: "#1E40AF",
+    fontWeight: "700",
+  },
+  removeAttachmentBtn: {
+    padding: 4,
+  },
+  badgeCol: {
+    flexDirection: "row",
+    gap: 4,
+    alignItems: "center",
+    justifyContent: "flex-end",
+  },
+  typeBadgePill: {
+    backgroundColor: "#F1F5F9",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  typeBadgeTextPill: {
+    fontSize: 11,
+    color: "#64748B",
+    fontWeight: "600",
+  },
+  statusBadgePill: {
+    backgroundColor: "#FEF2F2",
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  statusBadgeActivePill: {
+    backgroundColor: "#DBEAFE",
+  },
+  statusBadgeTextPill: {
+    fontSize: 11,
+    color: "#B91C1C",
+    fontWeight: "600",
+  },
+  statusBadgeTextActivePill: {
+    color: "#2563EB",
+  },
+  toggleContainer: {
+    flexDirection: "row",
+    backgroundColor: "#F1F5F9",
+    borderRadius: 10,
+    padding: 4,
+    marginBottom: 20,
+    marginTop: 10,
+    gap: 4,
+  },
+  tabButton: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 10,
+    borderRadius: 8,
+    gap: 8,
+  },
+  tabButtonActive: {
+    backgroundColor: "#0F172A",
+  },
+  tabText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#64748B",
+  },
+  tabTextActive: {
+    color: "#FFFFFF",
+  },
+  textAreaFull: {
+    minHeight: 120,
+    textAlignVertical: "top",
+    paddingTop: 12,
+    backgroundColor: "#F8FAFC",
+  },
+  dropzone: {
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderColor: "#CBD5E1",
+    borderRadius: 12,
+    paddingVertical: 24,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+  },
+  dropzoneText: {
+    fontSize: 14,
+    color: "#64748B",
+    fontWeight: "600",
+  },
+  supportedFormats: {
+    fontSize: 11,
+    color: "#94A3B8",
+    marginTop: 8,
+  },
+  dropdownMenuReason: {
+    position: "absolute",
+    top: "100%",
+    left: 0,
+    right: 0,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    marginTop: 4,
+    zIndex: 1000,
+    overflow: "hidden",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    elevation: 5,
+  },
+  dropdownItemActive: {
+    backgroundColor: "#3B82F6",
+  },
+  dropdownItemTextActive: {
+    color: "#FFFFFF",
+    fontWeight: "700",
+  },
+  initiateBtn: {
+    backgroundColor: "#0F172A",
+    borderRadius: 12,
+    paddingVertical: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 20,
+  },
+  initiateBtnDisabled: {
+    backgroundColor: "#334155",
+  },
+  initiateBtnText: {
+    color: "#FFFFFF",
+    fontSize: 16,
+    fontWeight: "700",
+  },
+  formRow: {
+    flexDirection: "row",
+    gap: 10,
+    marginBottom: 0,
   },
 });

@@ -13,10 +13,13 @@ import {
 } from "react-native";
 import { useNavigation, useRoute } from "@react-navigation/native";
 import { Ionicons, Feather } from "@expo/vector-icons";
+import * as DocumentPicker from "expo-document-picker";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Sidebar } from "../components/Sidebar";
 import { MobileRoleMenu } from "../components/MobileRoleMenu";
 import { GradientHero } from "../components/GradientHero";
 import { Colors } from "../constants/colors";
+import { OFFBOARDING_NOTIFICATIONS_KEY } from "../constants/storage";
 
 type ResignationReason = 
   | "Career Growth" 
@@ -47,13 +50,34 @@ export function EmployeeOffboardingScreen() {
   const [submittedInfo, setSubmittedInfo] = useState({
     letter: "",
     date: "",
-    reason: "" as ResignationReason
+    reason: "" as ResignationReason,
+    attachment: null as { name: string; uri: string } | null
   });
+
+  const [attachment, setAttachment] = useState<{ name: string; uri: string } | null>(null);
 
   // UI States
   const [showReasonDropdown, setShowReasonDropdown] = useState(false);
   const [isDatePickerVisible, setIsDatePickerVisible] = useState(false);
   const [viewDate, setViewDate] = useState(new Date());
+  const [submissionMode, setSubmissionMode] = useState<"manual" | "upload">("manual");
+
+  // Restore submission status from storage on mount
+  React.useEffect(() => {
+    const checkSubmission = async () => {
+      try {
+        const stored = await AsyncStorage.getItem(`RESIGNATION_${session.name}`);
+        if (stored) {
+          const data = JSON.parse(stored);
+          setSubmittedInfo(data);
+          setIsSubmitted(true);
+        }
+      } catch (e) {
+        console.error("Failed to load submission info", e);
+      }
+    };
+    checkSubmission();
+  }, [session.name]);
 
   // Calendar Logic
   const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -96,13 +120,30 @@ export function EmployeeOffboardingScreen() {
   };
 
   const isFormComplete = 
-    resignationLetter.trim() !== "" && 
+    (submissionMode === "manual" ? resignationLetter.trim() !== "" : attachment !== null) && 
     lastWorkingDay !== "" && 
     reason !== "";
 
+  const handlePickDocument = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+      });
+      if (!result.canceled) {
+        setAttachment({ name: result.assets[0].name, uri: result.assets[0].uri });
+      }
+    } catch (err) {
+      Alert.alert("Error", "Failed to pick document");
+    }
+  };
+
+  const handleRemoveDocument = () => {
+    setAttachment(null);
+  };
+
   const handleSubmit = () => {
     if (!isFormComplete) {
-      Alert.alert("Missing Fields", "Please complete all fields before submitting.");
+      Alert.alert("Missing Fields", "Please complete necessary fields before submitting.");
       return;
     }
     Alert.alert(
@@ -112,14 +153,49 @@ export function EmployeeOffboardingScreen() {
         { text: "Cancel", style: "cancel" },
         { 
           text: "Submit", 
-          onPress: () => {
-            setSubmittedInfo({
+          onPress: async () => {
+            const newResignation = {
+              id: Math.random().toString(36).substr(2, 9),
+              name: session.name,
               letter: resignationLetter,
               date: lastWorkingDay,
-              reason: reason
-            });
-            setIsSubmitted(true);
-            Alert.alert("Submitted", "Your resignation has been submitted to your manager and HR.");
+              reason: reason,
+              attachment: attachment,
+              type: "Resignation",
+              status: "Review Required",
+              submittedDate: new Date().toISOString().split("T")[0],
+              department: "General", // Default as it's not in employee session usually
+              position: "Associate", // Default
+              initiatedBy: "Employee"
+            };
+
+            try {
+              // 1. Save local status
+              setSubmittedInfo({
+                letter: resignationLetter,
+                date: lastWorkingDay,
+                reason: reason,
+                attachment: attachment
+              });
+              setIsSubmitted(true);
+
+              // 2. Persist for the user themselves
+              await AsyncStorage.setItem(`RESIGNATION_${session.name}`, JSON.stringify({
+                letter: resignationLetter,
+                date: lastWorkingDay,
+                reason: reason,
+                attachment: attachment
+              }));
+
+              // 3. Persist for the manager see
+              const existingStr = await AsyncStorage.getItem(OFFBOARDING_NOTIFICATIONS_KEY);
+              const existing = existingStr ? JSON.parse(existingStr) : [];
+              await AsyncStorage.setItem(OFFBOARDING_NOTIFICATIONS_KEY, JSON.stringify([newResignation, ...existing]));
+
+              Alert.alert("Submitted", "Your resignation has been submitted to your manager and HR.");
+            } catch (e) {
+              Alert.alert("Error", "Failed to save resignation. Please try again.");
+            }
           }
         }
       ]
@@ -258,6 +334,16 @@ export function EmployeeOffboardingScreen() {
                       </View>
                     </View>
                   </View>
+
+                  {submittedInfo.attachment && (
+                    <View style={[styles.detailsGroup, { marginTop: 16 }]}>
+                      <Text style={styles.detailsLabel}>Attached Resignation Letter</Text>
+                      <View style={styles.attachmentPreview}>
+                        <Ionicons name="document-text-outline" size={20} color="#2563EB" />
+                        <Text style={styles.attachmentName} numberOfLines={1}>{submittedInfo.attachment.name}</Text>
+                      </View>
+                    </View>
+                  )}
                 </View>
               </>
             ) : (
@@ -273,20 +359,52 @@ export function EmployeeOffboardingScreen() {
                 <View style={styles.card}>
                   <Text style={styles.cardTitle}>Resignation Details</Text>
 
-                  {/* Resignation Letter */}
-                  <View style={styles.inputGroup}>
-                    <Text style={styles.inputLabel}>Resignation Letter</Text>
-                    <TextInput
-                      style={styles.textArea}
-                      placeholder="Enter your resignation letter..."
-                      placeholderTextColor="#94A3B8"
-                      multiline
-                      numberOfLines={8}
-                      textAlignVertical="top"
-                      value={resignationLetter}
-                      onChangeText={setResignationLetter}
-                    />
-                  </View>
+                   {/* Mode Toggle */}
+                   <View style={styles.toggleContainer}>
+                     <Pressable 
+                       style={[styles.tabButton, submissionMode === "manual" && styles.tabButtonActive]}
+                       onPress={() => setSubmissionMode("manual")}
+                     >
+                       <Ionicons name="document-text-outline" size={18} color={submissionMode === "manual" ? "#FFFFFF" : "#64748B"} />
+                       <Text style={[styles.tabText, submissionMode === "manual" && styles.tabTextActive]}>Type Manually</Text>
+                     </Pressable>
+                     <Pressable 
+                       style={[styles.tabButton, submissionMode === "upload" && styles.tabButtonActive]}
+                       onPress={() => setSubmissionMode("upload")}
+                     >
+                       <Ionicons name="cloud-upload-outline" size={18} color={submissionMode === "upload" ? "#FFFFFF" : "#64748B"} />
+                       <Text style={[styles.tabText, submissionMode === "upload" && styles.tabTextActive]}>Upload File</Text>
+                     </Pressable>
+                   </View>
+ 
+                   {submissionMode === "manual" ? (
+                     /* Resignation Letter */
+                     <View style={styles.inputGroup}>
+                       <Text style={styles.inputLabel}>Resignation Letter</Text>
+                       <TextInput
+                         style={styles.textArea}
+                         placeholder="Enter your resignation letter..."
+                         placeholderTextColor="#94A3B8"
+                         multiline
+                         numberOfLines={8}
+                         textAlignVertical="top"
+                         value={resignationLetter}
+                         onChangeText={setResignationLetter}
+                       />
+                     </View>
+                   ) : (
+                     /* Upload File */
+                     <View style={styles.inputGroup}>
+                       <Text style={styles.inputLabel}>Upload Resignation Letter</Text>
+                       <Pressable style={styles.dropzone} onPress={handlePickDocument}>
+                         <Ionicons name="cloud-upload-outline" size={24} color="#64748B" />
+                         <Text style={styles.dropzoneText}>
+                           {attachment ? attachment.name : "Click to upload or drag and drop"}
+                         </Text>
+                       </Pressable>
+                       <Text style={styles.supportedFormats}>Supported formats: PDF, DOC, DOCX (Max 10MB)</Text>
+                     </View>
+                   )}
 
                   <View style={styles.formRow}>
                     {/* Last Working Day */}
@@ -346,12 +464,13 @@ export function EmployeeOffboardingScreen() {
                     </View>
                   </View>
 
-                  <Pressable 
-                    style={[styles.submitBtn, isFormComplete && styles.submitBtnActive]} 
+                   <Pressable 
+                    style={[styles.submitButton, !isFormComplete && styles.submitButtonDisabled]} 
                     onPress={handleSubmit}
+                    disabled={!isFormComplete}
                   >
-                    <Ionicons name="paper-plane-outline" size={18} color="#FFFFFF" />
-                    <Text style={styles.submitBtnText}>Submit Resignation</Text>
+                    <Ionicons name="send" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
+                    <Text style={styles.submitButtonText}>Submit Resignation</Text>
                   </Pressable>
                 </View>
               </>
@@ -790,5 +909,113 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: "#0F172A",
     fontWeight: "700",
+  },
+  uploadBtn: {
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderColor: "#CBD5E1",
+    borderRadius: 12,
+    paddingVertical: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  uploadBtnText: {
+    fontSize: 13,
+    color: "#64748B",
+    fontWeight: "600",
+  },
+  attachmentContainer: {
+    backgroundColor: "#EFF6FF",
+    borderWidth: 1,
+    borderColor: "#BFDBFE",
+    borderRadius: 12,
+    padding: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  attachmentInfo: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    flex: 1,
+  },
+  submitButton: {
+    backgroundColor: "#71717A",
+    borderRadius: 12,
+    paddingVertical: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 10,
+  },
+  submitButtonDisabled: {
+    backgroundColor: "#CBD5E1",
+  },
+  submitButtonText: {
+    color: "#FFFFFF",
+    fontSize: 16,
+    fontWeight: "700",
+  },
+  toggleContainer: {
+    flexDirection: "row",
+    backgroundColor: "#F1F5F9",
+    borderRadius: 10,
+    padding: 4,
+    marginBottom: 20,
+    gap: 4,
+  },
+  tabButton: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 10,
+    borderRadius: 8,
+    gap: 8,
+  },
+  tabButtonActive: {
+    backgroundColor: "#0F172A",
+  },
+  tabText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#64748B",
+  },
+  tabTextActive: {
+    color: "#FFFFFF",
+  },
+  dropzone: {
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderColor: "#CBD5E1",
+    borderRadius: 12,
+    paddingVertical: 24,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+  },
+  dropzoneText: {
+    fontSize: 14,
+    color: "#64748B",
+    fontWeight: "600",
+  },
+  supportedFormats: {
+    fontSize: 11,
+    color: "#94A3B8",
+    marginTop: 8,
+  },
+  removeAttachedBtn: {
+    marginTop: 8,
+    alignSelf: "flex-end",
+  },
+  removeAttachedText: {
+    fontSize: 12,
+    color: "#EF4444",
+    fontWeight: "600",
   },
 });
